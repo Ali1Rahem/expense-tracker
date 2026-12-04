@@ -1,8 +1,8 @@
-﻿import { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import './App.css';
+import { supabase } from './supabaseClient';
 
 const CATEGORIES = ['General', 'Food', 'Bills', 'Transport', 'Shopping', 'Salary'];
-
 const CATEGORY_COLORS = {
   General: '#6b7280',
   Food: '#f59e0b',
@@ -13,108 +13,255 @@ const CATEGORY_COLORS = {
 };
 
 export default function App() {
-  const [transactions, setTransactions] = useState(() => {
-    const saved = localStorage.getItem('transactions');
-    return saved ? JSON.parse(saved) : [];
-  });
+  const [session, setSession] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [isSignUp, setIsSignUp] = useState(false);
+  const [authError, setAuthError] = useState('');
+
+  const [transactions, setTransactions] = useState([]);
+  const [loading, setLoading] = useState(false);
 
   const [text, setText] = useState('');
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState('General');
   const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [editingId, setEditingId] = useState(null);
 
   const [search, setSearch] = useState('');
   const [filterCategory, setFilterCategory] = useState('All');
   const [filterMonth, setFilterMonth] = useState('All');
 
-  useEffect(() => {
-    localStorage.setItem('transactions', JSON.stringify(transactions));
-  }, [transactions]);
+  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('darkMode') === 'true');
+  const [monthlyBudget, setMonthlyBudget] = useState(() => parseFloat(localStorage.getItem('monthlyBudget')) || 0);
+  const [isEditingBudget, setIsEditingBudget] = useState(false);
+  const [budgetInput, setBudgetInput] = useState('');
 
-  // Unique YYYY-MM list from existing transactions
+  useEffect(() => {
+    document.body.classList.toggle('dark', darkMode);
+    localStorage.setItem('darkMode', darkMode);
+  }, [darkMode]);
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      setSession(session);
+      setAuthLoading(false);
+    });
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, s) => {
+      setSession(s);
+    });
+    return () => subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (session) fetchTransactions();
+    else setTransactions([]);
+  }, [session]);
+
+  const handleAuth = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    const { error } = isSignUp
+      ? await supabase.auth.signUp({ email, password })
+      : await supabase.auth.signInWithPassword({ email, password });
+    if (error) setAuthError(error.message);
+    else if (isSignUp) setAuthError('Account created! Sign in now or check your email.');
+  };
+
+  const handleSignOut = () => supabase.auth.signOut();
+
+  const handleDeleteAccount = async () => {
+    if (!window.confirm('Permanently delete your account and all data?')) return;
+    const { error } = await supabase.rpc('delete_user');
+    if (error) alert(error.message);
+    else {
+      await supabase.auth.signOut();
+      alert('Account deleted.');
+    }
+  };
+
+  const fetchTransactions = async () => {
+    setLoading(true);
+    const { data, error } = await supabase
+      .from('transactions')
+      .select('*')
+      .order('id', { ascending: false });
+    if (!error && data) {
+      setTransactions(data.map((i) => ({ ...i, amount: Number(i.amount) })));
+    }
+    setLoading(false);
+  };
+
   const availableMonths = Array.from(
-    new Set(
-      transactions
-        .map((t) => (t.date ? t.date.slice(0, 7) : null))
-        .filter(Boolean)
-    )
+    new Set(transactions.map((t) => t.date?.slice(0, 7)).filter(Boolean))
   ).sort((a, b) => b.localeCompare(a));
 
-  const filteredTransactions = transactions.filter((t) => {
-    const matchesCategory =
-      filterCategory === 'All' || (t.category || 'General') === filterCategory;
-    const matchesMonth =
-      filterMonth === 'All' || (t.date && t.date.startsWith(filterMonth));
-    const matchesSearch = t.text.toLowerCase().includes(search.toLowerCase());
-    return matchesCategory && matchesMonth && matchesSearch;
-  });
+  const filteredTransactions = transactions.filter(
+    (t) =>
+      (filterCategory === 'All' || (t.category || 'General') === filterCategory) &&
+      (filterMonth === 'All' || t.date?.startsWith(filterMonth)) &&
+      t.text.toLowerCase().includes(search.toLowerCase())
+  );
 
   const amounts = filteredTransactions.map((t) => t.amount);
-  const total = amounts.reduce((acc, item) => acc + item, 0).toFixed(3);
-  const income = amounts
-    .filter((item) => item > 0)
-    .reduce((acc, item) => acc + item, 0)
-    .toFixed(3);
-  const expenseNum =
-    amounts.filter((item) => item < 0).reduce((acc, item) => acc + item, 0) * -1;
+  const total = amounts.reduce((a, b) => a + b, 0).toFixed(3);
+  const income = amounts.filter((i) => i > 0).reduce((a, b) => a + b, 0).toFixed(3);
+  const expenseNum = amounts.filter((i) => i < 0).reduce((a, b) => a + b, 0) * -1;
   const expense = expenseNum.toFixed(3);
 
-  // Category spending breakdown (expenses only)
-  const categoryBreakdown = CATEGORIES.map((cat) => {
-    const catTotal = filteredTransactions
+  const currentMonthKey = filterMonth !== 'All' ? filterMonth : new Date().toISOString().slice(0, 7);
+  const currentMonthExpense = transactions
+    .filter((t) => t.amount < 0 && t.date?.startsWith(currentMonthKey))
+    .reduce((a, t) => a + Math.abs(t.amount), 0);
+
+  const budgetPct = monthlyBudget > 0 ? Math.min(Math.round((currentMonthExpense / monthlyBudget) * 100), 100) : 0;
+  const isOverBudget = monthlyBudget > 0 && currentMonthExpense > monthlyBudget;
+  const isNearBudget = monthlyBudget > 0 && !isOverBudget && currentMonthExpense >= monthlyBudget * 0.8;
+
+  const saveBudget = (e) => {
+    e.preventDefault();
+    const val = Math.max(0, parseFloat(budgetInput) || 0);
+    setMonthlyBudget(val);
+    localStorage.setItem('monthlyBudget', val.toString());
+    setIsEditingBudget(false);
+  };
+
+  const categoryBreakdown = CATEGORIES.map((cat) => ({
+    category: cat,
+    total: filteredTransactions
       .filter((t) => t.amount < 0 && (t.category || 'General') === cat)
-      .reduce((acc, t) => acc + Math.abs(t.amount), 0);
-    return { category: cat, total: catTotal };
-  })
-    .filter((item) => item.total > 0)
+      .reduce((a, t) => a + Math.abs(t.amount), 0),
+  }))
+    .filter((i) => i.total > 0)
     .sort((a, b) => b.total - a.total);
 
-  const addTransaction = (e) => {
-    e.preventDefault();
-    if (!text.trim() || !amount) return;
+  const startEdit = (t) => {
+    setEditingId(t.id);
+    setText(t.text);
+    setAmount(t.amount.toString());
+    setCategory(t.category || 'General');
+    setDate(t.date || new Date().toISOString().split('T')[0]);
+    window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+  };
 
-    const newTransaction = {
-      id: Date.now(),
-      text: text.trim(),
-      amount: parseFloat(amount),
-      category,
-      date,
-    };
-
-    setTransactions([newTransaction, ...transactions]);
+  const cancelEdit = () => {
+    setEditingId(null);
     setText('');
     setAmount('');
     setCategory('General');
+    setDate(new Date().toISOString().split('T')[0]);
   };
 
-  const deleteTransaction = (id) => {
-    setTransactions(transactions.filter((t) => t.id !== id));
+  const handleSubmitTransaction = async (e) => {
+    e.preventDefault();
+    if (!text.trim() || !amount || !session) return;
+    const payload = { text: text.trim(), amount: parseFloat(amount), category, date };
+
+    if (editingId) {
+      const { data, error } = await supabase
+        .from('transactions')
+        .update(payload)
+        .eq('id', editingId)
+        .select();
+      if (!error && data) {
+        setTransactions(
+          transactions.map((t) =>
+            t.id === editingId ? { ...data[0], amount: Number(data[0].amount) } : t
+          )
+        );
+        cancelEdit();
+      }
+    } else {
+      const { data, error } = await supabase
+        .from('transactions')
+        .insert([{ ...payload, user_id: session.user.id }])
+        .select();
+      if (!error && data) {
+        setTransactions([{ ...data[0], amount: Number(data[0].amount) }, ...transactions]);
+        setText('');
+        setAmount('');
+        setCategory('General');
+      }
+    }
+  };
+
+  const deleteTransaction = async (id) => {
+    const { error } = await supabase.from('transactions').delete().eq('id', id);
+    if (!error) {
+      setTransactions(transactions.filter((t) => t.id !== id));
+      if (editingId === id) cancelEdit();
+    }
   };
 
   const exportToCSV = () => {
-    if (transactions.length === 0) return;
-    const headers = ['Date,Description,Category,Amount (JD)'];
+    if (!transactions.length) return;
     const rows = transactions.map(
-      (t) =>
-        `${t.date || ''},"${t.text.replace(/"/g, '""')}",${t.category || 'General'},${t.amount.toFixed(3)}`
+      (t) => `${t.date || ''},"${t.text.replace(/"/g, '""')}",${t.category || 'General'},${t.amount.toFixed(3)}`
     );
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers, ...rows].join('\n');
-    const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `expenses_${new Date().toISOString().split('T')[0]}.csv`);
+    link.href = encodeURI('data:text/csv;charset=utf-8,' + ['Date,Description,Category,Amount (JD)', ...rows].join('\n'));
+    link.download = `expenses_${new Date().toISOString().split('T')[0]}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
+  if (authLoading) return <div className="container"><p className="empty">Loading...</p></div>;
+
+  if (!session) {
+    return (
+      <div className="container">
+        <div className="auth-card">
+          <div className="auth-top">
+            <h2>JD Tracker</h2>
+            <button type="button" className="theme-btn" onClick={() => setDarkMode(!darkMode)}>
+              {darkMode ? 'Light' : 'Dark'}
+            </button>
+          </div>
+          <p className="auth-sub">{isSignUp ? 'Create your private account' : 'Sign in to view your JD expenses'}</p>
+          {authError && <p className="auth-msg">{authError}</p>}
+          <form onSubmit={handleAuth}>
+            <div className="form-control">
+              <label>Email</label>
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+            </div>
+            <div className="form-control">
+              <label>Password</label>
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={6} required />
+            </div>
+            <button className="btn" type="submit">{isSignUp ? 'Create Account' : 'Sign In'}</button>
+          </form>
+          <button
+            type="button"
+            className="toggle-auth-btn"
+            onClick={() => {
+              setIsSignUp(!isSignUp);
+              setAuthError('');
+            }}
+          >
+            {isSignUp ? 'Already have an account? Sign In' : 'Need an account? Sign Up'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="container">
       <div className="top-bar">
-        <h2>Expense Tracker</h2>
-        <button className="export-btn" onClick={exportToCSV} disabled={transactions.length === 0}>
-          Export CSV
-        </button>
+        <h2>JD Tracker</h2>
+        <div className="top-actions">
+          <button type="button" className="theme-btn" onClick={() => setDarkMode(!darkMode)}>
+            {darkMode ? 'Light' : 'Dark'}
+          </button>
+          <button type="button" className="export-btn" onClick={exportToCSV} disabled={!transactions.length}>
+            CSV
+          </button>
+          <button type="button" className="logout-btn" onClick={handleSignOut}>
+            Out
+          </button>
+        </div>
       </div>
 
       <div className="balance-card">
@@ -133,145 +280,3 @@ export default function App() {
         </div>
       </div>
 
-      {categoryBreakdown.length > 0 && (
-        <div className="breakdown-card">
-          <h4>Spending by Category</h4>
-          {categoryBreakdown.map(({ category: cat, total: catTotal }) => {
-            const pct = expenseNum > 0 ? Math.round((catTotal / expenseNum) * 100) : 0;
-            return (
-              <div key={cat} className="breakdown-row">
-                <div className="breakdown-label">
-                  <span>{cat}</span>
-                  <span>
-                    {catTotal.toFixed(3)} JD ({pct}%)
-                  </span>
-                </div>
-                <div className="progress-bg">
-                  <div
-                    className="progress-fill"
-                    style={{
-                      width: `${pct}%`,
-                      backgroundColor: CATEGORY_COLORS[cat] || '#2563eb',
-                    }}
-                  />
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      <div className="filters-box">
-        <input
-          type="text"
-          className="search-input"
-          placeholder="Search transactions..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <div className="filter-row">
-          <select value={filterCategory} onChange={(e) => setFilterCategory(e.target.value)}>
-            <option value="All">All Categories</option>
-            {CATEGORIES.map((cat) => (
-              <option key={cat} value={cat}>
-                {cat}
-              </option>
-            ))}
-          </select>
-          <select value={filterMonth} onChange={(e) => setFilterMonth(e.target.value)}>
-            <option value="All">All Months</option>
-            {availableMonths.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      <h3>History ({filteredTransactions.length})</h3>
-      <ul className="list">
-        {filteredTransactions.length === 0 && (
-          <p className="empty">No matching transactions.</p>
-        )}
-        {filteredTransactions.map((t) => {
-          const cat = t.category || 'General';
-          return (
-            <li key={t.id} className={t.amount < 0 ? 'minus' : 'plus'}>
-              <div className="item-info">
-                <span className="item-title">{t.text}</span>
-                <div className="item-meta">
-                  <span
-                    className="badge"
-                    style={{ backgroundColor: CATEGORY_COLORS[cat] || '#6b7280', color: '#fff' }}
-                  >
-                    {cat}
-                  </span>
-                  {t.date && <span className="item-date">{t.date}</span>}
-                </div>
-              </div>
-              <div className="item-right">
-                <span className="item-amount">
-                  {t.amount < 0 ? '-' : '+'}
-                  {Math.abs(t.amount).toFixed(3)} JD
-                </span>
-                <button className="delete-btn" onClick={() => deleteTransaction(t.id)}>
-                  x
-                </button>
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-
-      <h3>Add New Transaction</h3>
-      <form onSubmit={addTransaction}>
-        <div className="form-control">
-          <label>Description</label>
-          <input
-            type="text"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="e.g., Groceries, Salary..."
-            required
-          />
-        </div>
-        <div className="form-row">
-          <div className="form-control">
-            <label>Category</label>
-            <select value={category} onChange={(e) => setCategory(e.target.value)}>
-              {CATEGORIES.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="form-control">
-            <label>Date</label>
-            <input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              required
-            />
-          </div>
-        </div>
-        <div className="form-control">
-          <label>
-            Amount <small>(negative = expense, positive = income)</small>
-          </label>
-          <input
-            type="number"
-            step="0.001"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            placeholder="e.g., -15.500 or 800"
-            required
-          />
-        </div>
-        <button className="btn" type="submit">Add Transaction</button>
-      </form>
-    </div>
-  );
-}
