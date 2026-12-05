@@ -81,8 +81,15 @@ export default function App() {
   const exportCSV = () => {
     if (!transactions.length) return;
     const rows = transactions.map((t) => `${t.date || ''},"${t.text.replace(/"/g, '""')}",${t.category || 'General'},${t.amount.toFixed(3)}`);
-    const a = document.createElement('a'); a.href = encodeURI('data:text/csv;charset=utf-8,' + ['Date,Description,Category,Amount (JD)', ...rows].join('\n'));
-    a.download = `expenses_${new Date().toISOString().split('T')[0]}.csv`; document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    const blob = new Blob([['Date,Description,Category,Amount (JD)', ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `expenses_${new Date().toISOString().split('T')[0]}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   if (authLoading) return e('div', { className: 'container' }, e('p', { className: 'empty' }, 'Loading...'));
   if (!session) return e('div', { className: 'container' }, e('div', { className: 'auth-card' },
