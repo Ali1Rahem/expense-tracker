@@ -4,6 +4,7 @@ import { supabase } from './supabaseClient';
 const e = React.createElement;
 const CATEGORIES = ['General', 'Food', 'Bills', 'Transport', 'Shopping', 'Salary'];
 const COLORS = { General: '#6b7280', Food: '#f59e0b', Bills: '#ef4444', Transport: '#3b82f6', Shopping: '#8b5cf6', Salary: '#16a34a' };
+const CURRENCIES = { JD: 3, KWD: 3, USD: 2, EUR: 2, SAR: 2, AED: 2, GBP: 2 };
 export default function App() {
   const [session, setSession] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -22,9 +23,16 @@ export default function App() {
   const [filterCategory, setFilterCategory] = useState('All');
   const [filterMonth, setFilterMonth] = useState('All');
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem('darkMode') === 'true');
+  const [currency, setCurrency] = useState(() => localStorage.getItem('currency') || 'JD');
   const [monthlyBudget, setMonthlyBudget] = useState(() => parseFloat(localStorage.getItem('monthlyBudget')) || 0);
   const [isEditingBudget, setIsEditingBudget] = useState(false);
   const [budgetInput, setBudgetInput] = useState('');
+
+  const dec = CURRENCIES[currency] || 2;
+  const fmt = (n) => Number(n).toFixed(dec) + ' ' + currency;
+  const stepVal = dec === 3 ? '0.001' : '0.01';
+
+  useEffect(() => { localStorage.setItem('currency', currency); }, [currency]);
   useEffect(() => { document.body.classList.toggle('dark', darkMode); localStorage.setItem('darkMode', darkMode); }, [darkMode]);
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => { setSession(session); setAuthLoading(false); });
@@ -53,10 +61,9 @@ export default function App() {
   const months = Array.from(new Set(transactions.map((t) => (t.date ? t.date.slice(0, 7) : null)).filter(Boolean))).sort((a, b) => b.localeCompare(a));
   const filtered = transactions.filter((t) => (filterCategory === 'All' || (t.category || 'General') === filterCategory) && (filterMonth === 'All' || (t.date && t.date.startsWith(filterMonth))) && t.text.toLowerCase().includes(search.toLowerCase()));
   const amounts = filtered.map((t) => t.amount);
-  const total = amounts.reduce((a, b) => a + b, 0).toFixed(3);
-  const income = amounts.filter((i) => i > 0).reduce((a, b) => a + b, 0).toFixed(3);
+  const total = amounts.reduce((a, b) => a + b, 0);
+  const income = amounts.filter((i) => i > 0).reduce((a, b) => a + b, 0);
   const expenseNum = amounts.filter((i) => i < 0).reduce((a, b) => a + b, 0) * -1;
-  const expense = expenseNum.toFixed(3);
   const monthKey = filterMonth !== 'All' ? filterMonth : new Date().toISOString().slice(0, 7);
   const monthExpense = transactions.filter((t) => t.amount < 0 && t.date && t.date.startsWith(monthKey)).reduce((a, t) => a + Math.abs(t.amount), 0);
   const budgetPct = monthlyBudget > 0 ? Math.min(Math.round((monthExpense / monthlyBudget) * 100), 100) : 0;
@@ -71,30 +78,28 @@ export default function App() {
     const payload = { text: text.trim(), amount: parseFloat(amount), category, date };
     if (editingId) {
       const { data, error } = await supabase.from('transactions').update(payload).eq('id', editingId).select();
-      if (!error && data) { setTransactions(transactions.map((t) => (t.id === editingId ? { ...data[0], amount: Number(data[0].amount) } : t))); cancelEdit(); }
+      if (error) alert('Update error: ' + error.message);
+      else if (data) { setTransactions(transactions.map((t) => (t.id === editingId ? { ...data[0], amount: Number(data[0].amount) } : t))); cancelEdit(); }
     } else {
       const { data, error } = await supabase.from('transactions').insert([{ ...payload, user_id: session.user.id }]).select();
-      if (!error && data) { setTransactions([{ ...data[0], amount: Number(data[0].amount) }, ...transactions]); setText(''); setAmount(''); setCategory('General'); }
+      if (error) alert('Insert error: ' + error.message);
+      else if (data) { setTransactions([{ ...data[0], amount: Number(data[0].amount) }, ...transactions]); setText(''); setAmount(''); setCategory('General'); }
     }
   };
   const delTx = async (id) => { const { error } = await supabase.from('transactions').delete().eq('id', id); if (!error) { setTransactions(transactions.filter((t) => t.id !== id)); if (editingId === id) cancelEdit(); } };
   const exportCSV = () => {
     if (!transactions.length) return;
-    const rows = transactions.map((t) => `${t.date || ''},"${t.text.replace(/"/g, '""')}",${t.category || 'General'},${t.amount.toFixed(3)}`);
-    const blob = new Blob([['Date,Description,Category,Amount (JD)', ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `expenses_${new Date().toISOString().split('T')[0]}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    const rows = transactions.map((t) => `${t.date || ''},"${t.text.replace(/"/g, '""')}",${t.category || 'General'},${t.amount.toFixed(dec)}`);
+    const blob = new Blob([['Date,Description,Category,Amount (' + currency + ')', ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url;
+    a.download = `expenses_${currency}_${new Date().toISOString().split('T')[0]}.csv`;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   if (authLoading) return e('div', { className: 'container' }, e('p', { className: 'empty' }, 'Loading...'));
   if (!session) return e('div', { className: 'container' }, e('div', { className: 'auth-card' },
-    e('div', { className: 'auth-top' }, e('h2', null, 'JD Tracker'), e('button', { type: 'button', className: 'theme-btn', onClick: () => setDarkMode(!darkMode) }, darkMode ? 'Light' : 'Dark')),
-    e('p', { className: 'auth-sub' }, isSignUp ? 'Create your private account' : 'Sign in to view your JD expenses'),
+    e('div', { className: 'auth-top' }, e('h2', null, 'Expense Tracker'), e('button', { type: 'button', className: 'theme-btn', onClick: () => setDarkMode(!darkMode) }, darkMode ? 'Light' : 'Dark')),
+    e('p', { className: 'auth-sub' }, isSignUp ? 'Create your private account' : 'Sign in to view your expenses'),
     authError && e('p', { className: 'auth-msg' }, authError),
     e('form', { onSubmit: handleAuth },
       e('div', { className: 'form-control' }, e('label', null, 'Email'), e('input', { type: 'email', value: email, onChange: (ev) => setEmail(ev.target.value), required: true })),
@@ -102,22 +107,23 @@ export default function App() {
       e('button', { className: 'btn', type: 'submit' }, isSignUp ? 'Create Account' : 'Sign In')),
     e('button', { type: 'button', className: 'toggle-auth-btn', onClick: () => { setIsSignUp(!isSignUp); setAuthError(''); } }, isSignUp ? 'Already have an account? Sign In' : 'Need an account? Sign Up')));
   return e('div', { className: 'container' },
-    e('div', { className: 'top-bar' }, e('h2', null, 'JD Tracker'), e('div', { className: 'top-actions' },
+    e('div', { className: 'top-bar' }, e('h2', null, currency + ' Tracker'), e('div', { className: 'top-actions' },
+      e('select', { className: 'theme-btn', value: currency, onChange: (ev) => setCurrency(ev.target.value) }, Object.keys(CURRENCIES).map((c) => e('option', { key: c, value: c }, c))),
       e('button', { type: 'button', className: 'theme-btn', onClick: () => setDarkMode(!darkMode) }, darkMode ? 'Light' : 'Dark'),
       e('button', { type: 'button', className: 'export-btn', onClick: exportCSV, disabled: !transactions.length }, 'CSV'),
       e('button', { type: 'button', className: 'logout-btn', onClick: handleSignOut }, 'Out'))),
-    e('div', { className: 'balance-card' }, e('h4', null, 'Your Balance'), e('h1', null, total + ' JD')),
-    e('div', { className: 'summary-box' }, e('div', null, e('h4', null, 'Income'), e('p', { className: 'money plus' }, '+' + income + ' JD')), e('div', null, e('h4', null, 'Expense'), e('p', { className: 'money minus' }, '-' + expense + ' JD'))),
+    e('div', { className: 'balance-card' }, e('h4', null, 'Your Balance'), e('h1', null, fmt(total))),
+    e('div', { className: 'summary-box' }, e('div', null, e('h4', null, 'Income'), e('p', { className: 'money plus' }, '+' + fmt(income))), e('div', null, e('h4', null, 'Expense'), e('p', { className: 'money minus' }, '-' + fmt(expenseNum)))),
     e('div', { className: 'budget-card ' + (isOver ? 'over' : isNear ? 'near' : '') },
       e('div', { className: 'budget-header' }, e('h4', null, 'Monthly Budget (' + monthKey + ')'), e('button', { type: 'button', className: 'edit-budget-btn', onClick: () => { setBudgetInput(monthlyBudget > 0 ? monthlyBudget.toString() : ''); setIsEditingBudget(!isEditingBudget); } }, isEditingBudget ? 'Cancel' : monthlyBudget > 0 ? 'Edit Limit' : '+ Set Limit')),
-      isEditingBudget ? e('form', { onSubmit: saveBudget, className: 'budget-form' }, e('input', { type: 'number', step: '0.001', placeholder: '500.000 JD', value: budgetInput, onChange: (ev) => setBudgetInput(ev.target.value), autoFocus: true }), e('button', { type: 'submit', className: 'save-budget-btn' }, 'Save'))
-      : monthlyBudget > 0 ? e('div', null, e('div', { className: 'breakdown-label' }, e('span', null, 'Spent: ' + monthExpense.toFixed(3) + ' JD'), e('span', null, 'Limit: ' + monthlyBudget.toFixed(3) + ' JD')), e('div', { className: 'progress-bg' }, e('div', { className: 'progress-fill', style: { width: budgetPct + '%', backgroundColor: isOver ? '#dc2626' : isNear ? '#f59e0b' : '#16a34a' } })), isOver && e('p', { className: 'budget-alert danger' }, 'Over budget by ' + (monthExpense - monthlyBudget).toFixed(3) + ' JD!'), isNear && e('p', { className: 'budget-alert warning' }, 'Warning: Used ' + Math.round((monthExpense / monthlyBudget) * 100) + '% of budget.'))
+      isEditingBudget ? e('form', { onSubmit: saveBudget, className: 'budget-form' }, e('input', { type: 'number', step: stepVal, placeholder: 'Limit in ' + currency, value: budgetInput, onChange: (ev) => setBudgetInput(ev.target.value), autoFocus: true }), e('button', { type: 'submit', className: 'save-budget-btn' }, 'Save'))
+      : monthlyBudget > 0 ? e('div', null, e('div', { className: 'breakdown-label' }, e('span', null, 'Spent: ' + fmt(monthExpense)), e('span', null, 'Limit: ' + fmt(monthlyBudget))), e('div', { className: 'progress-bg' }, e('div', { className: 'progress-fill', style: { width: budgetPct + '%', backgroundColor: isOver ? '#dc2626' : isNear ? '#f59e0b' : '#16a34a' } })), isOver && e('p', { className: 'budget-alert danger' }, 'Over budget by ' + fmt(monthExpense - monthlyBudget) + '!'), isNear && e('p', { className: 'budget-alert warning' }, 'Warning: Used ' + Math.round((monthExpense / monthlyBudget) * 100) + '% of budget.'))
       : e('p', { className: 'budget-empty' }, 'No monthly spending limit set.')),
-    breakdown.length > 0 && e('div', { className: 'breakdown-card' }, e('h4', null, 'Spending by Category'), breakdown.map(({ cat, tot }) => { const pct = expenseNum > 0 ? Math.round((tot / expenseNum) * 100) : 0; return e('div', { key: cat, className: 'breakdown-row' }, e('div', { className: 'breakdown-label' }, e('span', null, cat), e('span', null, tot.toFixed(3) + ' JD (' + pct + '%)')), e('div', { className: 'progress-bg' }, e('div', { className: 'progress-fill', style: { width: pct + '%', backgroundColor: COLORS[cat] || '#2563eb' } }))); })),
+    breakdown.length > 0 && e('div', { className: 'breakdown-card' }, e('h4', null, 'Spending by Category'), breakdown.map(({ cat, tot }) => { const pct = expenseNum > 0 ? Math.round((tot / expenseNum) * 100) : 0; return e('div', { key: cat, className: 'breakdown-row' }, e('div', { className: 'breakdown-label' }, e('span', null, cat), e('span', null, fmt(tot) + ' (' + pct + '%)')), e('div', { className: 'progress-bg' }, e('div', { className: 'progress-fill', style: { width: pct + '%', backgroundColor: COLORS[cat] || '#2563eb' } }))); })),
     e('div', { className: 'filters-box' }, e('input', { type: 'text', className: 'search-input', placeholder: 'Search transactions...', value: search, onChange: (ev) => setSearch(ev.target.value) }), e('div', { className: 'filter-row' }, e('select', { value: filterCategory, onChange: (ev) => setFilterCategory(ev.target.value) }, e('option', { value: 'All' }, 'All Categories'), CATEGORIES.map((c) => e('option', { key: c, value: c }, c))), e('select', { value: filterMonth, onChange: (ev) => setFilterMonth(ev.target.value) }, e('option', { value: 'All' }, 'All Months'), months.map((m) => e('option', { key: m, value: m }, m))))),
     e('h3', null, 'History (' + filtered.length + ')'),
-    e('div', { className: 'list' }, loading && e('p', { className: 'empty' }, 'Syncing...'), !loading && !filtered.length && e('p', { className: 'empty' }, 'No matching transactions.'), filtered.map((t) => { const cat = t.category || 'General'; return e('div', { key: t.id, className: 'tx-item ' + (t.amount < 0 ? 'minus' : 'plus') + (editingId === t.id ? ' editing-item' : '') }, e('div', { className: 'item-info' }, e('span', { className: 'item-title' }, t.text), e('div', { className: 'item-meta' }, e('span', { className: 'badge', style: { backgroundColor: COLORS[cat] || '#6b7280', color: '#fff' } }, cat), t.date && e('span', { className: 'item-date' }, t.date))), e('div', { className: 'item-right' }, e('span', { className: 'item-amount' }, (t.amount < 0 ? '-' : '+') + Math.abs(t.amount).toFixed(3) + ' JD'), e('button', { type: 'button', className: 'edit-btn', onClick: () => startEdit(t) }, 'Edit'), e('button', { type: 'button', className: 'delete-btn', onClick: () => delTx(t.id) }, 'x'))); })),
+    e('div', { className: 'list' }, loading && e('p', { className: 'empty' }, 'Syncing...'), !loading && !filtered.length && e('p', { className: 'empty' }, 'No matching transactions.'), filtered.map((t) => { const cat = t.category || 'General'; return e('div', { key: t.id, className: 'tx-item ' + (t.amount < 0 ? 'minus' : 'plus') + (editingId === t.id ? ' editing-item' : '') }, e('div', { className: 'item-info' }, e('span', { className: 'item-title' }, t.text), e('div', { className: 'item-meta' }, e('span', { className: 'badge', style: { backgroundColor: COLORS[cat] || '#6b7280', color: '#fff' } }, cat), t.date && e('span', { className: 'item-date' }, t.date))), e('div', { className: 'item-right' }, e('span', { className: 'item-amount' }, (t.amount < 0 ? '-' : '+') + fmt(Math.abs(t.amount))), e('button', { type: 'button', className: 'edit-btn', onClick: () => startEdit(t) }, 'Edit'), e('button', { type: 'button', className: 'delete-btn', onClick: () => delTx(t.id) }, 'x'))); })),
     e('div', { className: 'form-header' }, e('h3', null, editingId ? 'Edit Transaction' : 'Add New Transaction'), editingId && e('button', { type: 'button', className: 'cancel-edit-btn', onClick: cancelEdit }, 'Cancel Edit')),
-    e('form', { onSubmit: handleSubmit }, e('div', { className: 'form-control' }, e('label', null, 'Description'), e('input', { type: 'text', value: text, onChange: (ev) => setText(ev.target.value), placeholder: 'e.g., Groceries, Salary...', required: true })), e('div', { className: 'form-row' }, e('div', { className: 'form-control' }, e('label', null, 'Category'), e('select', { value: category, onChange: (ev) => setCategory(ev.target.value) }, CATEGORIES.map((c) => e('option', { key: c, value: c }, c)))), e('div', { className: 'form-control' }, e('label', null, 'Date'), e('input', { type: 'date', value: date, onChange: (ev) => setDate(ev.target.value), required: true }))), e('div', { className: 'form-control' }, e('label', null, 'Amount (negative = expense, positive = income)'), e('input', { type: 'number', step: '0.001', value: amount, onChange: (ev) => setAmount(ev.target.value), placeholder: 'e.g., -15.500 or 800', required: true })), e('button', { className: 'btn ' + (editingId ? 'btn-update' : ''), type: 'submit' }, editingId ? 'Update Transaction' : 'Add Transaction')),
+    e('form', { onSubmit: handleSubmit }, e('div', { className: 'form-control' }, e('label', null, 'Description'), e('input', { type: 'text', value: text, onChange: (ev) => setText(ev.target.value), placeholder: 'e.g., Groceries, Salary...', required: true })), e('div', { className: 'form-row' }, e('div', { className: 'form-control' }, e('label', null, 'Category'), e('select', { value: category, onChange: (ev) => setCategory(ev.target.value) }, CATEGORIES.map((c) => e('option', { key: c, value: c }, c)))), e('div', { className: 'form-control' }, e('label', null, 'Date'), e('input', { type: 'date', value: date, onChange: (ev) => setDate(ev.target.value), required: true }))), e('div', { className: 'form-control' }, e('label', null, 'Amount in ' + currency + ' (negative = expense, positive = income)'), e('input', { type: 'number', step: stepVal, value: amount, onChange: (ev) => setAmount(ev.target.value), placeholder: dec === 3 ? 'e.g., -15.500 or 800' : 'e.g., -15.50 or 800', required: true })), e('button', { className: 'btn ' + (editingId ? 'btn-update' : ''), type: 'submit' }, editingId ? 'Update Transaction' : 'Add Transaction')),
     e('div', { className: 'footer-links' }, e('button', { type: 'button', className: 'delete-account-btn', onClick: handleDeleteAccount }, 'Delete Account')));
 }
